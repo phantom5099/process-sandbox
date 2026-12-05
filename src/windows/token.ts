@@ -10,15 +10,52 @@ import {
   TOKEN_DUPLICATE,
   TOKEN_QUERY,
   TokenIntegrityLevel,
+  TokenLogonSid,
+  WORLD_SID,
   WRITE_RESTRICTED,
+  type Win32Bindings,
   loadWin32,
   win32Error,
 } from './win32.js';
 import { withConvertedSid } from './sid.js';
 
 /**
+ * Queries the current logon session SID (`S-1-5-5-X-Y`) from `token` via `TokenLogonSid`.
+ * Returns `null` if the token has no logon SID (e.g., certain non-interactive tokens).
+ */
+function queryTokenLogonSid(w: Win32Bindings, token: unknown): string | null {
+  const needed = new Uint32Array(1);
+  w.GetTokenInformation(token, TokenLogonSid, null, 0, needed);
+  const length = needed[0] ?? 0;
+  if (length < koffi.sizeof(w.TOKEN_GROUPS_HEAD)) return null;
+
+  const buf = Buffer.alloc(length);
+  if (!w.GetTokenInformation(token, TokenLogonSid, buf, buf.length, needed)) {
+    return null;
+  }
+
+  const groups = koffi.decode(buf, w.TOKEN_GROUPS_HEAD) as {
+    GroupCount: number;
+    FirstGroup: { Sid: unknown; Attributes: number };
+  };
+  if (groups.GroupCount < 1 || !groups.FirstGroup.Sid) return null;
+
+  const sidStrPtrOut: unknown[] = [null];
+  if (!w.ConvertSidToStringSidW(groups.FirstGroup.Sid, sidStrPtrOut) || !sidStrPtrOut[0]) {
+    return null;
+  }
+  const sidStrPtr = sidStrPtrOut[0];
+  try {
+    return koffi.decode(sidStrPtr, 'char16', -1) as string;
+  } finally {
+    w.LocalFree(sidStrPtr);
+  }
+}
+
+/**
  * Creates a WRITE_RESTRICTED + Low Integrity primary token from the current process token.
- * Reads use the normal token SIDs; writes/deletes additionally require a matching restricting SID ACE.
+ * Reads use the normal token SIDs; writes/deletes additionally require a matching restricting SID ACE
+ * and a Low Mandatory Integrity label on the target object.
  */
 export function createWriteRestrictedToken(capabilitySids: readonly string[]): unknown {
   const w = loadWin32();
@@ -33,7 +70,20 @@ export function createWriteRestrictedToken(capabilitySids: readonly string[]): u
 
   const convertedSids: unknown[] = [];
   try {
-    for (const sidStr of capabilitySids) {
+    // Include:
+    // - Explicit capability SIDs (sandbox temp dir, workspace roots in workspace-write mode)
+    // - WORLD_SID (S-1-1-0 / Everyone): needed by .NET CLR (powershell.exe) and \Device\Null;
+    //   disk writes remain blocked by Low Integrity MIC (NO_WRITE_UP) + NTFS DACLs.
+    // - Current logon SID (S-1-5-5-X-Y): needed by user32.dll to open the logon Window Station
+    //   and Desktop without mutating their DACLs (prevents 0xC0000142 STATUS_DLL_INIT_FAILED).
+    const restrictingSidSet = new Set<string>(capabilitySids);
+    restrictingSidSet.add(WORLD_SID);
+    const logonSid = queryTokenLogonSid(w, baseToken);
+    if (logonSid) {
+      restrictingSidSet.add(logonSid);
+    }
+
+    for (const sidStr of restrictingSidSet) {
       const out: unknown[] = [null];
       if (!w.ConvertStringSidToSidW(sidStr, out) || !out[0]) {
         throw win32Error(`ConvertStringSidToSidW(${sidStr})`, w.GetLastError());

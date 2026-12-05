@@ -6,10 +6,12 @@ import {
   INFINITE,
   JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
   JobObjectExtendedLimitInformation,
+  STARTF_USESHOWWINDOW,
   STARTF_USESTDHANDLES,
   STD_ERROR_HANDLE,
   STD_INPUT_HANDLE,
   STD_OUTPUT_HANDLE,
+  SW_HIDE,
   WAIT_OBJECT_0,
   loadWin32,
   win32Error,
@@ -133,10 +135,18 @@ export function runRestrictedProcessSync(opts: RunRestrictedOptions): number {
       if (h) w.SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
     }
 
+    // Passing an empty string ("") for lpDesktop instructs CreateProcessAsUserW to assign
+    // the logon session's desktop (e.g., WinSta0\Default with Low IL label, or a non-interactive
+    // desktop in Session 0) instead of inheriting a custom/Medium-IL parent desktop that causes
+    // user32.dll initialization to fail with 0xC0000142 (STATUS_DLL_INIT_FAILED).
+    // Use STARTF_USESHOWWINDOW + SW_HIDE (instead of CREATE_NO_WINDOW, which can also fail with
+    // 0xC0000142 under Low IL) so GUI parents do not flash visible console windows.
+    const desktopBuf = toUtf16NullTerminated('');
+
     const startupInfo = {
       cb: koffi.sizeof(w.STARTUPINFOW),
       lpReserved: null,
-      lpDesktop: null,
+      lpDesktop: desktopBuf,
       lpTitle: null,
       dwX: 0,
       dwY: 0,
@@ -145,8 +155,8 @@ export function runRestrictedProcessSync(opts: RunRestrictedOptions): number {
       dwXCountChars: 0,
       dwYCountChars: 0,
       dwFillAttribute: 0,
-      dwFlags: STARTF_USESTDHANDLES,
-      wShowWindow: 0,
+      dwFlags: STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW,
+      wShowWindow: SW_HIDE,
       cbReserved2: 0,
       lpReserved2: null,
       hStdInput,

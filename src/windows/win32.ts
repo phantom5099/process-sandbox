@@ -35,11 +35,14 @@ export const LUA_TOKEN = 0x4;
 export const WRITE_RESTRICTED = 0x8;
 
 export const TokenIntegrityLevel = 25;
+export const TokenLogonSid = 28;
 export const SE_GROUP_INTEGRITY = 0x00000020;
 
 export const SDDL_REVISION_1 = 1;
 
+export const STARTF_USESHOWWINDOW = 0x00000001;
 export const STARTF_USESTDHANDLES = 0x00000100;
+export const SW_HIDE = 0;
 export const CREATE_UNICODE_ENVIRONMENT = 0x00000400;
 export const CREATE_SUSPENDED = 0x00000004;
 export const HANDLE_FLAG_INHERIT = 0x00000001;
@@ -55,11 +58,13 @@ export const STILL_ACTIVE = 259;
 export const JobObjectExtendedLimitInformation = 9;
 export const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
 
+export const WORLD_SID = 'S-1-1-0';
 export const LOW_INTEGRITY_SID = 'S-1-16-4096';
 export const LOW_MANDATORY_LABEL_SDDL = 'S:(ML;OICI;NW;;;LW)';
 
 export interface Win32Bindings {
   readonly SID_AND_ATTRIBUTES: koffi.IKoffiCType;
+  readonly TOKEN_GROUPS_HEAD: koffi.IKoffiCType;
   readonly TOKEN_MANDATORY_LABEL: koffi.IKoffiCType;
   readonly TRUSTEE_W: koffi.IKoffiCType;
   readonly EXPLICIT_ACCESS_W: koffi.IKoffiCType;
@@ -98,6 +103,13 @@ export interface Win32Bindings {
     SidsToRestrict: unknown,
     NewTokenHandle: unknown[]
   ) => number;
+  GetTokenInformation: (
+    TokenHandle: unknown,
+    TokenInformationClass: number,
+    TokenInformation: Buffer | null,
+    TokenInformationLength: number,
+    ReturnLength: Uint32Array
+  ) => number;
   SetTokenInformation: (
     TokenHandle: unknown,
     TokenInformationClass: number,
@@ -105,6 +117,7 @@ export interface Win32Bindings {
     TokenInformationLength: number
   ) => number;
   ConvertStringSidToSidW: (StringSid: string, Sid: unknown[]) => number;
+  ConvertSidToStringSidW: (Sid: unknown, StringSid: unknown[]) => number;
   ConvertStringSecurityDescriptorToSecurityDescriptorW: (
     StringSecurityDescriptor: string,
     StringSDRevision: number,
@@ -171,6 +184,11 @@ export function loadWin32(): Win32Bindings {
   const SID_AND_ATTRIBUTES = koffi.struct('SID_AND_ATTRIBUTES', {
     Sid: 'void *',
     Attributes: 'uint32',
+  });
+
+  const TOKEN_GROUPS_HEAD = koffi.struct('TOKEN_GROUPS_HEAD', {
+    GroupCount: 'uint32',
+    FirstGroup: SID_AND_ATTRIBUTES,
   });
 
   const TOKEN_MANDATORY_LABEL = koffi.struct('TOKEN_MANDATORY_LABEL', {
@@ -252,6 +270,7 @@ export function loadWin32(): Win32Bindings {
 
   cached = {
     SID_AND_ATTRIBUTES,
+    TOKEN_GROUPS_HEAD,
     TOKEN_MANDATORY_LABEL,
     TRUSTEE_W,
     EXPLICIT_ACCESS_W,
@@ -293,11 +312,17 @@ export function loadWin32(): Win32Bindings {
     CreateRestrictedToken: advapi32.func(
       'int __stdcall CreateRestrictedToken(void *ExistingTokenHandle, uint32 Flags, uint32 DisableSidCount, SID_AND_ATTRIBUTES *SidsToDisable, uint32 DeletePrivilegeCount, void *PrivilegesToDelete, uint32 RestrictedSidCount, SID_AND_ATTRIBUTES *SidsToRestrict, _Out_ void **NewTokenHandle)'
     ),
+    GetTokenInformation: advapi32.func(
+      'int __stdcall GetTokenInformation(void *TokenHandle, int32 TokenInformationClass, void *TokenInformation, uint32 TokenInformationLength, _Out_ uint32 *ReturnLength)'
+    ),
     SetTokenInformation: advapi32.func(
       'int __stdcall SetTokenInformation(void *TokenHandle, int32 TokenInformationClass, TOKEN_MANDATORY_LABEL *TokenInformation, uint32 TokenInformationLength)'
     ),
     ConvertStringSidToSidW: advapi32.func(
       'int __stdcall ConvertStringSidToSidW(str16 StringSid, _Out_ void **Sid)'
+    ),
+    ConvertSidToStringSidW: advapi32.func(
+      'int __stdcall ConvertSidToStringSidW(void *Sid, _Out_ void **StringSid)'
     ),
     ConvertStringSecurityDescriptorToSecurityDescriptorW: advapi32.func(
       'int __stdcall ConvertStringSecurityDescriptorToSecurityDescriptorW(str16 StringSecurityDescriptor, uint32 StringSDRevision, _Out_ void **SecurityDescriptor, _Out_ uint32 *SecurityDescriptorSize)'
